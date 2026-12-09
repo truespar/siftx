@@ -516,7 +516,40 @@ fn build_xref_table_inner(data: &[u8], use_nearby_fallback: bool) -> Result<XRef
             parse_xref_at(data, xref_offset)
         };
 
-        let (entries, trailer) = result?;
+        let (mut entries, trailer) = result?;
+
+        // A hybrid-reference file (ISO 32000-2 §7.5.8.4), as Word and other
+        // office suites write them: a table section whose trailer names a
+        // cross-reference stream (/XRefStm) for the objects kept in object
+        // streams, which the table lists as free so older readers skip them.
+        // The stream's entries take the place of that section's free entries
+        // (and fill its gaps); an entry the table has in use stays.
+        if let Some(hidden) = trailer
+            .dict_get(b"XRefStm")
+            .and_then(|p| p.as_int())
+            .filter(|&p| p >= 0)
+            .map(|p| p as u64)
+            .filter(|p| visited.insert(*p))
+            .and_then(|p| parse_xref_stream(data, p).ok())
+        {
+            let mut at: std::collections::HashMap<u32, usize> = entries
+                .iter()
+                .enumerate()
+                .map(|(i, (n, _))| (*n, i))
+                .collect();
+            for (obj_num, entry) in hidden.0 {
+                match at.get(&obj_num) {
+                    Some(&i) if matches!(entries[i].1, XRefEntry::Free { .. }) => {
+                        entries[i].1 = entry
+                    }
+                    Some(_) => {}
+                    None => {
+                        at.insert(obj_num, entries.len());
+                        entries.push((obj_num, entry));
+                    }
+                }
+            }
+        }
 
         for (obj_num, entry) in entries {
             table.insert_if_absent(obj_num, entry);
