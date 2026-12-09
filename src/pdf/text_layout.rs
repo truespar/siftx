@@ -102,6 +102,11 @@ pub struct PositionedChar {
     pub rotation: Rotation,
     /// Space character width in user space (font's space glyph advance × font_size / 1000).
     pub space_width: f64,
+    /// The marked-content identifier its text was drawn under (TextSpan::mcid).
+    pub mcid: Option<u32>,
+    /// Its font's weight and slant (PdfFont::bold, PdfFont::italic).
+    pub bold: bool,
+    pub italic: bool,
 }
 
 /// A word - contiguous characters grouped by proximity.
@@ -233,6 +238,9 @@ fn collect_single_byte_chars(
                 render_mode: span.render_mode,
                 rotation,
                 space_width,
+                mcid: span.mcid,
+                bold: font.bold,
+                italic: font.italic,
             });
         }
 
@@ -281,6 +289,9 @@ fn collect_two_byte_chars(
                 render_mode: span.render_mode,
                 rotation,
                 space_width,
+                mcid: span.mcid,
+                bold: font.bold,
+                italic: font.italic,
             });
         }
 
@@ -325,6 +336,9 @@ fn collect_fallback_chars(
             render_mode: span.render_mode,
             rotation,
             space_width: default_glyph, // estimate space ≈ default advance
+            mcid: span.mcid,
+            bold: false,
+            italic: false,
         });
 
         x += advance;
@@ -1440,6 +1454,9 @@ mod tests {
             render_mode: 0,
             rotation: Rotation::R0,
             space_width: font_size * 0.25,
+            mcid: None,
+            bold: false,
+            italic: false,
         }
     }
 
@@ -1462,6 +1479,9 @@ mod tests {
             render_mode: 0,
             rotation: Rotation::R0,
             space_width: font_size * 0.25,
+            mcid: None,
+            bold: false,
+            italic: false,
         }
     }
 
@@ -1484,6 +1504,9 @@ mod tests {
             render_mode: 0,
             rotation: rot,
             space_width: font_size * 0.25,
+            mcid: None,
+            bold: false,
+            italic: false,
         }
     }
 
@@ -1507,6 +1530,7 @@ mod tests {
             ctm_scale_x: 1.0,
             char_spacing: 0.0,
             word_spacing: 0.0,
+            mcid: None,
         };
         let chars = collect_chars(&[span], &[]);
         assert_eq!(chars.len(), 3);
@@ -1529,6 +1553,7 @@ mod tests {
             ctm_scale_x: 1.0,
             char_spacing: 0.0,
             word_spacing: 0.0,
+            mcid: None,
         };
 
         let font = PdfFont {
@@ -1549,6 +1574,8 @@ mod tests {
             is_two_byte: false,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         let page_fonts = vec![(b"F1".to_vec(), font)];
@@ -2276,6 +2303,9 @@ mod tests {
             render_mode: 0,
             rotation: Rotation::R0,
             space_width: 3.0,
+            mcid: None,
+            bold: false,
+            italic: false,
         }])]);
         assert!(is_rtl_line(&line));
     }
@@ -2314,6 +2344,7 @@ mod tests {
                 ctm_scale_x: 1.0,
                 char_spacing: 0.0,
                 word_spacing: 0.0,
+                mcid: None,
             },
             TextSpan {
                 text: vec![0x57, 0x6F, 0x72, 0x6C, 0x64], // World
@@ -2325,6 +2356,7 @@ mod tests {
                 ctm_scale_x: 1.0,
                 char_spacing: 0.0,
                 word_spacing: 0.0,
+                mcid: None,
             },
         ];
 
@@ -2337,6 +2369,8 @@ mod tests {
             is_two_byte: false,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         let page_fonts = vec![(b"F1".to_vec(), font)];
@@ -2399,6 +2433,7 @@ mod tests {
             crop_box: [0.0, 0.0, 612.0, 792.0],
             rotate: 0,
             resources: None,
+            obj_num: None,
         };
 
         let result = render_layout(&blocks, &page).unwrap();

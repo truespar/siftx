@@ -45,6 +45,13 @@ pub struct PdfFont {
     /// Font matrix x-scale: 0.001 for standard fonts, varies for Type3.
     /// Glyph widths are multiplied by this to get text-space widths.
     pub font_matrix_scale: f64,
+    /// Set in a bold weight: the descriptor's /FontWeight of 600 or more or
+    /// its ForceBold flag, or a weight in the /BaseFont name (Bold, Semibold,
+    /// Demibold, Black, Heavy). What a reader of the page sees as bold.
+    pub bold: bool,
+    /// Set italic or oblique: the descriptor's Italic flag or a non-zero
+    /// /ItalicAngle, or Italic or Oblique in the /BaseFont name.
+    pub italic: bool,
 }
 
 pub type LoadedFont = (Vec<u8>, Option<(u32, u16)>, PdfFont);
@@ -129,6 +136,8 @@ pub fn parse_font(doc: &Document, font_obj: &PdfObject) -> Result<PdfFont> {
         0.001
     };
 
+    let (bold, italic) = font_style(doc, font_obj, subtype, &name);
+
     Ok(PdfFont {
         name,
         subtype,
@@ -138,7 +147,58 @@ pub fn parse_font(doc: &Document, font_obj: &PdfObject) -> Result<PdfFont> {
         is_two_byte,
         embedded_cmap,
         font_matrix_scale,
+        bold,
+        italic,
     })
+}
+
+/// A font's weight and slant (bold, italic), from its descriptor (ISO
+/// 32000-2 §9.8: /FontWeight, /ItalicAngle, /Flags bit 7 Italic, bit 19
+/// ForceBold) and from its /BaseFont name, which is often all a subset
+/// embedded by an office suite says ("ABCDEF+Calibri-Bold").
+fn font_style(
+    doc: &Document,
+    font_obj: &PdfObject,
+    subtype: FontSubtype,
+    name: &[u8],
+) -> (bool, bool) {
+    let descriptor = if subtype == FontSubtype::Type0 {
+        font_obj
+            .dict_get(b"DescendantFonts")
+            .and_then(|df| doc.resolve_obj(df).ok())
+            .and_then(|df| df.as_array().and_then(|a| a.first().cloned()))
+            .and_then(|f| doc.resolve_obj(&f).ok())
+            .and_then(|f| f.dict_get(b"FontDescriptor").cloned())
+    } else {
+        font_obj.dict_get(b"FontDescriptor").cloned()
+    }
+    .and_then(|fd| doc.resolve_obj(&fd).ok());
+    let number = |key: &[u8]| {
+        descriptor
+            .as_ref()
+            .and_then(|d| d.dict_get(key))
+            .and_then(|v| v.as_f64())
+    };
+    let flags = number(b"Flags").map(|f| f as i64).unwrap_or(0);
+    // the name past a subset's tag, lowercased: "calibri-bold"
+    let base = String::from_utf8_lossy(name);
+    let base = base
+        .split_once('+')
+        .map_or(base.as_ref(), |(_, rest)| rest)
+        .to_ascii_lowercase();
+    let style = base.split_once(['-', ',']).map_or("", |(_, s)| s);
+    let named_bold = ["bold", "black", "heavy", "semibold", "demibold", "demi"]
+        .iter()
+        .any(|w| style.contains(w) || base.ends_with(w));
+    let named_italic = ["italic", "oblique"]
+        .iter()
+        .any(|w| style.contains(w) || base.ends_with(w));
+    let bold =
+        named_bold || number(b"FontWeight").is_some_and(|w| w >= 600.0) || flags & (1 << 18) != 0;
+    let italic = named_italic
+        || number(b"ItalicAngle").is_some_and(|a| a.abs() > 0.5)
+        || flags & (1 << 6) != 0;
+    (bold, italic)
 }
 
 /// Load all fonts from a page's /Resources /Font dictionary.
@@ -3276,6 +3336,8 @@ endbfchar
             is_two_byte: false,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         let text = decode_text(&font, &[65]); // 65 = 'A' normally, but overridden to Euro
@@ -3295,6 +3357,8 @@ endbfchar
             is_two_byte: true,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         // 0x0041 = 'A', 0x0042 = 'B'
@@ -3342,6 +3406,8 @@ endbfchar
             is_two_byte: false,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         assert!((glyph_width(&font, 32) - 250.0).abs() < 0.001);
@@ -3369,6 +3435,8 @@ endbfchar
             is_two_byte: true,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         assert!((glyph_width(&font, 100) - 500.0).abs() < 0.001);
@@ -3395,6 +3463,8 @@ endbfchar
             is_two_byte: true,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         assert!((glyph_width(&font, 10) - 500.0).abs() < 0.001);
@@ -3441,6 +3511,8 @@ endbfchar
             is_two_byte: false,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         assert!((glyph_width(&font, 65) - 500.0).abs() < 0.001);
@@ -3457,6 +3529,8 @@ endbfchar
             is_two_byte: false,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         // Without encoding, falls through to char::from_u32
@@ -3483,6 +3557,8 @@ endbfchar
             is_two_byte: false,
             embedded_cmap: None,
             font_matrix_scale: 0.001,
+            bold: false,
+            italic: false,
         };
 
         let text = decode_text(&font, &[65]);

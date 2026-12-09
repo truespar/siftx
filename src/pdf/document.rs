@@ -35,6 +35,9 @@ pub struct Page {
     pub rotate: i64,
     /// Resources dictionary reference or value.
     pub resources: Option<PdfObject>,
+    /// The page object's number, when the page tree refers to it indirectly
+    /// (as it always should): what a structure tree's /Pg names.
+    pub obj_num: Option<u32>,
 }
 
 impl<'a> Document<'a> {
@@ -355,7 +358,7 @@ impl<'a> Document<'a> {
         let mut result = Vec::new();
         let inherited = InheritedAttrs::default();
         let mut visited = HashSet::new();
-        self.collect_pages(&pages_root, &inherited, &mut result, 0, &mut visited)?;
+        self.collect_pages(&pages_root, None, &inherited, &mut result, 0, &mut visited)?;
         Ok(result)
     }
 
@@ -363,6 +366,7 @@ impl<'a> Document<'a> {
     fn collect_pages(
         &self,
         node: &PdfObject,
+        obj_num: Option<u32>,
         inherited: &InheritedAttrs,
         pages: &mut Vec<Page>,
         depth: u32,
@@ -433,7 +437,8 @@ impl<'a> Document<'a> {
                         }
                     }
                     let kid = self.resolve_obj(kid_obj)?;
-                    self.collect_pages(&kid, &attrs, pages, depth + 1, visited)?;
+                    let num = kid_obj.as_ref().map(|r| r.num);
+                    self.collect_pages(&kid, num, &attrs, pages, depth + 1, visited)?;
                 }
             }
             "Page" => {
@@ -473,6 +478,7 @@ impl<'a> Document<'a> {
                     crop_box,
                     rotate,
                     resources,
+                    obj_num,
                 });
             }
             _ => {
@@ -489,7 +495,8 @@ impl<'a> Document<'a> {
                             }
                         }
                         let kid = self.resolve_obj(kid_obj)?;
-                        self.collect_pages(&kid, &attrs, pages, depth + 1, visited)?;
+                        let num = kid_obj.as_ref().map(|r| r.num);
+                        self.collect_pages(&kid, num, &attrs, pages, depth + 1, visited)?;
                     }
                 }
             }

@@ -116,6 +116,17 @@ pub struct PageWord {
     /// Drawn invisibly (text render mode 3): usually an OCR layer laid over
     /// a scan, which says what an OCR engine read, not what was typeset.
     pub invisible: bool,
+    /// The font size it is set in, in points on the page: a heading's is
+    /// larger than the body's.
+    pub size: f64,
+    /// Set in a bold or an italic font, every glyph of it (the font's
+    /// descriptor or its name: Calibri-Bold).
+    pub bold: bool,
+    pub italic: bool,
+    /// The marked-content identifier it was drawn under: in a tagged PDF,
+    /// what the structure tree's content references (`McidRef`) on this page
+    /// point at, so a heading or a paragraph is found with its words.
+    pub mcid: Option<u32>,
 }
 
 #[cfg(feature = "pdf")]
@@ -143,6 +154,10 @@ impl PageWord {
             x1: x1 - left,
             y1: top - lo,
             invisible: chars.iter().all(|c| c.render_mode == 3),
+            size: chars.iter().map(|c| c.font_size).fold(0.0, f64::max),
+            bold: chars.iter().all(|c| c.bold),
+            italic: chars.iter().all(|c| c.italic),
+            mcid: chars.first().and_then(|c| c.mcid),
         }
     }
 }

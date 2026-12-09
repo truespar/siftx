@@ -45,6 +45,11 @@ pub struct TextSpan {
     pub char_spacing: f64,
     /// Word spacing (Tw) - extra advance added after space glyphs (code 32).
     pub word_spacing: f64,
+    /// The marked-content identifier (MCID) of the innermost marked-content
+    /// sequence declaring one that encloses this text (ISO 32000-2
+    /// §14.7.5.2): what a tagged PDF's structure tree points at. `None` outside
+    /// any such sequence, and for text in annotation appearances.
+    pub mcid: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -186,6 +191,9 @@ pub struct ContentInterpreter<'a> {
     direct_font_seq: u32,
     /// OCG object references that are off by default (for filtering).
     off_ocgs: std::collections::HashSet<(u32, u16)>,
+    /// Open marked-content sequences (BMC/BDC .. EMC), innermost last, each
+    /// with the MCID it declares, if any.
+    marked: Vec<Option<u32>>,
 }
 
 // Content stream operators are bare words (BT, Tf, cm, etc.) that the PDF
@@ -1026,6 +1034,7 @@ impl<'a> ContentInterpreter<'a> {
             scope: HashMap::new(),
             direct_font_seq: 0,
             off_ocgs,
+            marked: Vec::new(),
         };
         interp.register_fonts(font::load_page_fonts(doc, page.resources.as_ref()), None);
 
@@ -1036,6 +1045,8 @@ impl<'a> ContentInterpreter<'a> {
 
         // Process annotation appearance streams (/Annots -> /AP -> /N)
         // Poppler extracts text from FreeText annotations, widget appearances, etc.
+        // Annotations are no part of the page's marked content.
+        interp.marked.clear();
         interp.process_annotation_appearances(page);
 
         let fonts = interp.fonts;
@@ -1266,6 +1277,7 @@ impl<'a> ContentInterpreter<'a> {
             scope: HashMap::new(),
             direct_font_seq: 0,
             off_ocgs: std::collections::HashSet::new(),
+            marked: Vec::new(),
         };
         let content_data = interp.get_page_content(page)?;
         let tokens = tokenize_content_stream(&content_data);
@@ -1488,6 +1500,18 @@ impl<'a> ContentInterpreter<'a> {
 
             // CS20: XObject reference
             b"Do" => self.op_do(resources),
+
+            // Marked content (ISO 32000-2 §14.6): what a tagged PDF's
+            // structure tree points at
+            b"BMC" => {
+                self.marked.push(None);
+                Ok(())
+            }
+            b"BDC" => self.op_bdc(resources),
+            b"EMC" => {
+                self.marked.pop();
+                Ok(())
+            }
 
             // All other operators - ignore (graphics, color, path, etc.)
             _ => Ok(()),
@@ -1764,6 +1788,7 @@ impl<'a> ContentInterpreter<'a> {
             ctm_scale_x,
             char_spacing: ts.char_spacing,
             word_spacing: ts.word_spacing,
+            mcid: self.marked.iter().rev().find_map(|m| *m),
         });
 
         // CS19: Advance text position by string width
@@ -1841,6 +1866,30 @@ impl<'a> ContentInterpreter<'a> {
     }
 
     // --- CS20-CS21: XObject handling ---
+
+    /// BDC: a marked-content sequence with a property list, given inline
+    /// (`/P <</MCID 3>> BDC`) or by name from the resources' /Properties
+    /// (`/P /MC0 BDC`). Its MCID, when it has one, is what the text inside is
+    /// attributed to.
+    fn op_bdc(&mut self, resources: Option<&PdfObject>) -> Result<()> {
+        let props = match self.operands.last() {
+            Some(PdfObject::Name(name)) => resources
+                .and_then(|r| self.doc.resolve_obj(r).ok())
+                .and_then(|r| r.dict_get(b"Properties").cloned())
+                .and_then(|p| self.doc.resolve_obj(&p).ok())
+                .and_then(|p| p.dict_get(name).cloned())
+                .and_then(|p| self.doc.resolve_obj(&p).ok()),
+            Some(other) => self.doc.resolve_obj(other).ok(),
+            None => None,
+        };
+        let mcid = props
+            .as_ref()
+            .and_then(|p| p.dict_get(b"MCID"))
+            .and_then(|m| m.as_int())
+            .and_then(|m| u32::try_from(m).ok());
+        self.marked.push(mcid);
+        Ok(())
+    }
 
     fn op_do(&mut self, resources: Option<&PdfObject>) -> Result<()> {
         let name = match self.operands.last().and_then(|o| o.as_name()) {
@@ -2017,9 +2066,13 @@ impl<'a> ContentInterpreter<'a> {
             self.register_fonts(font::load_page_fonts(self.doc, resources_ref), xobj_id);
         }
 
+        // a form's marked content is its own: what it leaves open never
+        // reaches the page's text after it
+        let marked = self.marked.len();
         self.xobject_depth += 1;
         let run_result = self.run(&stream_data, resources_ref);
         self.xobject_depth -= 1;
+        self.marked.truncate(marked);
 
         self.scope = saved_scope;
 
@@ -2628,6 +2681,7 @@ mod tests {
             scope: HashMap::new(),
             direct_font_seq: 0,
             off_ocgs: std::collections::HashSet::new(),
+            marked: Vec::new(),
         }
     }
 

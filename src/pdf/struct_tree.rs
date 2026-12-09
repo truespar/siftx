@@ -49,10 +49,14 @@ pub enum StructChild {
 /// A marked content identifier reference.
 #[derive(Debug, Clone)]
 pub struct McidRef {
-    /// The page object number this MCID belongs to.
+    /// The page object number this MCID belongs to: the reference's own /Pg,
+    /// else its nearest structure element's (ISO 32000-2 §14.7.2).
     pub page_obj_num: Option<u32>,
     /// The marked content identifier.
     pub mcid: u32,
+    /// That page's zero-based index in the document, matching the `mcid`
+    /// of `SiftDocument::page_words` on it.
+    pub page: Option<usize>,
 }
 
 impl<'a> Document<'a> {
@@ -73,7 +77,29 @@ impl<'a> Document<'a> {
         let role_map = self.parse_role_map(&tree_root)?;
 
         // Parse /K (children of the structure tree root)
-        let root_elements = self.parse_struct_children(&tree_root, 0)?;
+        let mut root_elements = self.parse_struct_children(&tree_root, 0)?;
+
+        // each content reference's page as an index, as page_words counts them
+        let index: std::collections::HashMap<u32, usize> = self
+            .pages()?
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| p.obj_num.map(|n| (n, i)))
+            .collect();
+        fn place(elements: &mut [StructElement], index: &std::collections::HashMap<u32, usize>) {
+            for e in elements {
+                for c in &mut e.children {
+                    match c {
+                        StructChild::ContentRef(r) => {
+                            r.page = r.page_obj_num.and_then(|n| index.get(&n).copied())
+                        }
+                        StructChild::Element(sub) => place(std::slice::from_mut(sub), index),
+                        StructChild::ObjectRef(_) => {}
+                    }
+                }
+            }
+        }
+        place(&mut root_elements, &index);
 
         Ok(Some(StructTree {
             root_elements,
@@ -124,12 +150,12 @@ impl<'a> Document<'a> {
             match item {
                 PdfObject::Ref(_) => {
                     let resolved = self.resolve_obj(item)?;
-                    if let Some(elem) = self.parse_single_struct_element(&resolved, depth)? {
+                    if let Some(elem) = self.parse_single_struct_element(&resolved, depth, None)? {
                         elements.push(elem);
                     }
                 }
                 PdfObject::Dict(_) => {
-                    if let Some(elem) = self.parse_single_struct_element(item, depth)? {
+                    if let Some(elem) = self.parse_single_struct_element(item, depth, None)? {
                         elements.push(elem);
                     }
                 }
@@ -144,11 +170,14 @@ impl<'a> Document<'a> {
         Ok(elements)
     }
 
-    /// Parse a single structure element from a dictionary.
+    /// Parse a single structure element from a dictionary. `pg` is the page
+    /// its parent names, which its content references inherit without a /Pg
+    /// of their own.
     fn parse_single_struct_element(
         &self,
         obj: &PdfObject,
         depth: u32,
+        pg: Option<u32>,
     ) -> Result<Option<StructElement>> {
         // Must have /S (structure type)
         let struct_type = match obj.dict_get(b"S") {
@@ -179,8 +208,13 @@ impl<'a> Document<'a> {
             .and_then(|t| t.as_string())
             .map(|s| String::from_utf8_lossy(s).to_string());
 
-        // Parse children from /K
-        let children = self.parse_k_children(obj, depth + 1)?;
+        // Parse children from /K, under this element's page or its parent's
+        let pg = obj
+            .dict_get(b"Pg")
+            .and_then(|p| p.as_ref())
+            .map(|r| r.num)
+            .or(pg);
+        let children = self.parse_k_children(obj, depth + 1, pg)?;
 
         Ok(Some(StructElement {
             struct_type,
@@ -193,7 +227,12 @@ impl<'a> Document<'a> {
     }
 
     /// Parse /K children into StructChild items.
-    fn parse_k_children(&self, element: &PdfObject, depth: u32) -> Result<Vec<StructChild>> {
+    fn parse_k_children(
+        &self,
+        element: &PdfObject,
+        depth: u32,
+        pg: Option<u32>,
+    ) -> Result<Vec<StructChild>> {
         if depth > 100 {
             return Ok(Vec::new());
         }
@@ -215,16 +254,17 @@ impl<'a> Document<'a> {
                 PdfObject::Int(mcid) => {
                     // Direct MCID integer
                     children.push(StructChild::ContentRef(McidRef {
-                        page_obj_num: None,
+                        page_obj_num: pg,
                         mcid: *mcid as u32,
+                        page: None,
                     }));
                 }
                 PdfObject::Ref(_) => {
                     let resolved = self.resolve_obj(item)?;
-                    self.classify_k_item(&resolved, depth, &mut children)?;
+                    self.classify_k_item(&resolved, depth, &mut children, pg)?;
                 }
                 PdfObject::Dict(_) => {
-                    self.classify_k_item(item, depth, &mut children)?;
+                    self.classify_k_item(item, depth, &mut children, pg)?;
                 }
                 _ => {}
             }
@@ -239,6 +279,7 @@ impl<'a> Document<'a> {
         item: &PdfObject,
         depth: u32,
         children: &mut Vec<StructChild>,
+        pg: Option<u32>,
     ) -> Result<()> {
         // Check /Type
         let item_type = item
@@ -250,8 +291,16 @@ impl<'a> Document<'a> {
             "MCR" => {
                 // Marked content reference dict: /Type /MCR /Pg ref /MCID int
                 let mcid = item.dict_get(b"MCID").and_then(|m| m.as_int()).unwrap_or(0) as u32;
-                let page_obj_num = item.dict_get(b"Pg").and_then(|p| p.as_ref()).map(|r| r.num);
-                children.push(StructChild::ContentRef(McidRef { page_obj_num, mcid }));
+                let page_obj_num = item
+                    .dict_get(b"Pg")
+                    .and_then(|p| p.as_ref())
+                    .map(|r| r.num)
+                    .or(pg);
+                children.push(StructChild::ContentRef(McidRef {
+                    page_obj_num,
+                    mcid,
+                    page: None,
+                }));
             }
             "OBJR" => {
                 // Object reference: /Type /OBJR /Obj ref
@@ -265,15 +314,20 @@ impl<'a> Document<'a> {
             _ => {
                 // Check if it's a structure element (has /S)
                 if item.dict_get(b"S").is_some() {
-                    if let Some(elem) = self.parse_single_struct_element(item, depth)? {
+                    if let Some(elem) = self.parse_single_struct_element(item, depth, pg)? {
                         children.push(StructChild::Element(elem));
                     }
                 } else if let Some(mcid) = item.dict_get(b"MCID").and_then(|m| m.as_int()) {
                     // Untyped MCID dict
-                    let page_obj_num = item.dict_get(b"Pg").and_then(|p| p.as_ref()).map(|r| r.num);
+                    let page_obj_num = item
+                        .dict_get(b"Pg")
+                        .and_then(|p| p.as_ref())
+                        .map(|r| r.num)
+                        .or(pg);
                     children.push(StructChild::ContentRef(McidRef {
                         page_obj_num,
                         mcid: mcid as u32,
+                        page: None,
                     }));
                 }
             }
